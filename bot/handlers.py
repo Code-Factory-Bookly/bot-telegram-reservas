@@ -53,6 +53,24 @@ MAX_SERVICIOS = 12
 MAX_HORARIOS = 10
 DIAS_BUSQUEDA = 7
 
+# Telegram acepta como maximo 64 bytes en el callback_data de un boton. Los ids
+# del backend son UUID de 36 caracteres, asi que meterlos en el callback_data
+# ("prof:<servicio>:<profesional>" = 78 bytes) hace que Telegram rechace el
+# boton con BUTTON_DATA_INVALID y el flujo se quede colgado sin avisar.
+#
+# Solucion: en el callback_data va solo un indice ("svc:3", "prof:1", "slot:2")
+# y el dato real (los UUID) se guarda en el estado del chat
+# (context.user_data), que el bot conserva entre mensajes.
+MAX_CALLBACK_BYTES = 64
+
+# Claves del estado del flujo de reserva (por chat).
+CLAVE_SERVICIOS = "reserva:servicios"          # lista de ids de servicios
+CLAVE_SERVICIO = "reserva:servicio"            # id del servicio elegido
+CLAVE_PROFESIONALES = "reserva:profesionales"  # lista de ids de profesionales
+CLAVE_PROFESIONAL = "reserva:profesional"      # id del profesional elegido
+CLAVE_SLOTS = "reserva:slots"                  # lista de horarios (ISO)
+CLAVE_SLOT = "reserva:slot"                    # horario elegido (ISO)
+
 HELP_TEXT = (
     "<b>BOOKLY</b> — tus reservas por Telegram.\n\n"
     "<b>/reservar</b> — agendar una cita\n"
@@ -119,7 +137,13 @@ class BookingBot:
     async def servicios(
         self, update: Update, context: ContextTypes.DEFAULT_TYPE
     ) -> int:
-        """Muestra el catalogo completo de servicios."""
+        """Muestra el catalogo completo de servicios, con botones para reservar.
+
+        Antes esto era solo un listado de texto: los servicios que no cabian en
+        los 12 botones de /reservar quedaban sin forma de reservarse. Ahora el
+        catalogo completo tambien trae botones, asi que cualquier servicio del
+        catalogo se puede agendar.
+        """
         try:
             catalogo = self.api.list_services()
         except ApiError as exc:
@@ -138,7 +162,24 @@ class BookingBot:
             precio = f" · ${servicio.price:,.0f}" if servicio.price else ""
             lineas.append(f"• {servicio.name}{minutos}{precio}")
 
-        await self._reply(update, "\n".join(lineas))
+        context.user_data[CLAVE_SERVICIOS] = [s.id for s in catalogo]
+        context.user_data.pop(CLAVE_SERVICIO, None)
+        context.user_data.pop(CLAVE_PROFESIONALES, None)
+        context.user_data.pop(CLAVE_PROFESIONAL, None)
+        context.user_data.pop(CLAVE_SLOTS, None)
+        context.user_data.pop(CLAVE_SLOT, None)
+
+        botones = [
+            InlineKeyboardButton(servicio.name[:30], callback_data=f"svc:{indice}")
+            for indice, servicio in enumerate(catalogo)
+        ]
+        teclado = InlineKeyboardMarkup(_en_filas(botones, 2)) if botones else None
+
+        await self._reply(
+            update,
+            "\n".join(lineas) + "\n\n<i>Elegí un servicio para reservar:</i>",
+            reply_markup=teclado,
+        )
         return ConversationHandler.END
 
     async def bookings(
@@ -164,7 +205,7 @@ class BookingBot:
             await self._reply(update, "Para reservar necesito tu correo de BOOKLY.")
             return ESPERANDO_CORREO
 
-        await self._show_services(update, token)
+        await self._show_services(update, token, context)
         return ConversationHandler.END
 
     async def cancel(
@@ -235,15 +276,23 @@ class BookingBot:
         if accion == "cancelar":
             await self._show_cancellable(update, token)
         elif accion == "reservar":
-            await self._show_services(update, token)
+            await self._show_services(update, token, context)
         else:
             await self._show_upcoming(update, token)
         return ConversationHandler.END
 
     # --------------------------------------------------------------- reservar
 
-    async def _show_services(self, update: Update, token: str) -> None:
-        """Primer paso: elegir servicio."""
+    async def _show_services(
+        self, update: Update, token: str, context: ContextTypes.DEFAULT_TYPE,
+        limite: int = MAX_SERVICIOS,
+    ) -> None:
+        """Primer paso: elegir servicio.
+
+        Los botones llevan el indice del servicio, no su id: el id va en el
+        estado del chat. Asi el callback_data siempre cabe en los 64 bytes que
+        acepta Telegram.
+        """
         try:
             servicios = self.api.list_services()
         except ApiError as exc:
@@ -254,26 +303,33 @@ class BookingBot:
             await self._reply(update, "No hay servicios disponibles todavia.")
             return
 
+        context.user_data[CLAVE_SERVICIOS] = [s.id for s in servicios]
+        context.user_data.pop(CLAVE_SERVICIO, None)
+        context.user_data.pop(CLAVE_PROFESIONALES, None)
+        context.user_data.pop(CLAVE_PROFESIONAL, None)
+        context.user_data.pop(CLAVE_SLOTS, None)
+        context.user_data.pop(CLAVE_SLOT, None)
+
         botones = []
         lineas = ["<b>Elige el servicio</b>", ""]
-        for servicio in servicios[:MAX_SERVICIOS]:
+        for indice, servicio in enumerate(servicios[:limite]):
             minutos = f" · {servicio.duration_minutes} min" if servicio.duration_minutes else ""
             lineas.append(f"• {servicio.name}{minutos}")
             botones.append(
                 InlineKeyboardButton(
                     servicio.name[:30],
-                    callback_data=f"svc:{servicio.id}",
+                    callback_data=f"svc:{indice}",
                 )
             )
 
-        teclado = InlineKeyboardMarkup([botones])
+        teclado = InlineKeyboardMarkup(_en_filas(botones, 2))
         await self._reply(update, "\n".join(lineas), reply_markup=teclado)
 
-        if len(servicios) > MAX_SERVICIOS:
+        if len(servicios) > limite:
             await self._reply(
                 update,
                 f"Hay {len(servicios)} servicios; te muestro los primeros "
-                f"{MAX_SERVICIOS}. Escribi /servicios para ver el catalogo completo.",
+                f"{limite}. Escribi /servicios para ver el catalogo completo.",
             )
 
     async def elegir_profesional(
@@ -286,7 +342,17 @@ class BookingBot:
             return
         await query.answer()
 
-        service_id = (query.data or "").split(":", 1)[-1]
+        indice = _indice(query.data, "svc:")
+        ids = context.user_data.get(CLAVE_SERVICIOS) or []
+        if indice is None or not (0 <= indice < len(ids)):
+            await self._reply(
+                update,
+                "La conversacion se reinicio. Escribi /reservar para empezar de nuevo.",
+            )
+            return
+
+        service_id = ids[indice]
+        context.user_data[CLAVE_SERVICIO] = service_id
         token = self._token(update)
         if token is None:
             await self._reply(update, "Tu sesion expiro. Escribi /reservar otra vez.")
@@ -302,17 +368,18 @@ class BookingBot:
             await self._reply(update, "Ese servicio todavia no tiene profesionales.")
             return
 
+        context.user_data[CLAVE_PROFESIONALES] = [p.id for p in profesionales]
         botones = [
             InlineKeyboardButton(
                 profesional.full_name[:30],
-                callback_data=f"prof:{service_id}:{profesional.id}",
+                callback_data=f"prof:{indice}",
             )
-            for profesional in profesionales
+            for indice, profesional in enumerate(profesionales)
         ]
         await self._reply(
             update,
             "<b>Con que profesional?</b>",
-            reply_markup=InlineKeyboardMarkup([botones]),
+            reply_markup=InlineKeyboardMarkup(_en_filas(botones, 2)),
         )
 
     async def elegir_horario(
@@ -325,7 +392,18 @@ class BookingBot:
             return
         await query.answer()
 
-        _, service_id, professional_id = (query.data or "").split(":", 2)
+        indice = _indice(query.data, "prof:")
+        profesionales = context.user_data.get(CLAVE_PROFESIONALES) or []
+        service_id = context.user_data.get(CLAVE_SERVICIO)
+        if indice is None or not (0 <= indice < len(profesionales)) or not service_id:
+            await self._reply(
+                update,
+                "La conversacion se reinicio. Escribi /reservar para empezar de nuevo.",
+            )
+            return
+
+        professional_id = profesionales[indice]
+        context.user_data[CLAVE_PROFESIONAL] = professional_id
         token = self._token(update)
         if token is None:
             await self._reply(update, "Tu sesion expiro. Escribi /reservar otra vez.")
@@ -343,20 +421,21 @@ class BookingBot:
 
         botones = []
         lineas = ["<b>Elige dia y hora</b>", ""]
-        mostrados = 0
+        slots: list[str] = []
         for dia in dias:
             for slot in dia.slots:
-                if mostrados >= MAX_HORARIOS:
+                if len(botones) >= MAX_HORARIOS:
                     break
+                iso = slot.start_time.strftime("%Y-%m-%dT%H:%M:%S")
+                slots.append(iso)
                 botones.append(
                     InlineKeyboardButton(
                         f"{dia.date[8:10]}/{dia.date[5:7]} {slot.start_time:%H:%M}",
-                        callback_data=f"slot:{service_id}:{professional_id}:{slot.start_time:%Y-%m-%dT%H:%M:%S}",
+                        callback_data=f"slot:{len(slots) - 1}",
                     )
                 )
                 lineas.append(f"• {dia.date} {slot.start_time:%H:%M}")
-                mostrados += 1
-            if mostrados >= MAX_HORARIOS:
+            if len(botones) >= MAX_HORARIOS:
                 break
 
         if not botones:
@@ -366,10 +445,11 @@ class BookingBot:
             )
             return
 
+        context.user_data[CLAVE_SLOTS] = slots
         await self._reply(
             update,
             "\n".join(lineas),
-            reply_markup=InlineKeyboardMarkup([botones]),
+            reply_markup=InlineKeyboardMarkup(_en_filas(botones, 2)),
         )
 
     async def confirmar_reserva(
@@ -382,12 +462,25 @@ class BookingBot:
             return
         await query.answer()
 
-        _, service_id, professional_id, start_iso = (query.data or "").split(":", 3)
-        token = self._token(update)
-        if token is None:
-            await self._reply(update, "Tu sesion expiro. Escribi /reservar otra vez.")
+        indice = _indice(query.data, "slot:")
+        slots = context.user_data.get(CLAVE_SLOTS) or []
+        service_id = context.user_data.get(CLAVE_SERVICIO)
+        professional_id = context.user_data.get(CLAVE_PROFESIONAL)
+        if indice is None or not (0 <= indice < len(slots)):
+            await self._reply(
+                update,
+                "La conversacion se reinicio. Escribi /reservar para empezar de nuevo.",
+            )
+            return
+        if not service_id or not professional_id:
+            await self._reply(
+                update,
+                "La conversacion se reinicio. Escribi /reservar para empezar de nuevo.",
+            )
             return
 
+        start_iso = slots[indice]
+        context.user_data[CLAVE_SLOT] = start_iso
         inicio = datetime.fromisoformat(start_iso)
         try:
             servicios = {s.id: s for s in self.api.list_services()}
@@ -402,9 +495,7 @@ class BookingBot:
         profesional = profesionales.get(professional_id)
 
         botones = [
-            InlineKeyboardButton(
-                "Confirmar", callback_data=f"ok:{service_id}:{professional_id}:{start_iso}"
-            ),
+            InlineKeyboardButton("Confirmar", callback_data="ok"),
             InlineKeyboardButton("Cancelar", callback_data="no"),
         ]
         texto = (
@@ -434,7 +525,19 @@ class BookingBot:
             return
         await query.answer()
 
-        _, service_id, professional_id, start_iso = (query.data or "").split(":", 3)
+        if (query.data or "") != "ok":
+            return
+
+        start_iso = context.user_data.get(CLAVE_SLOT)
+        service_id = context.user_data.get(CLAVE_SERVICIO)
+        professional_id = context.user_data.get(CLAVE_PROFESIONAL)
+        if not start_iso or not service_id or not professional_id:
+            await self._reply(
+                update,
+                "La conversacion se reinicio. Escribi /reservar para empezar de nuevo.",
+            )
+            return
+
         token = self._token(update)
         if token is None:
             await self._reply(update, "Tu sesion expiro. Escribi /reservar otra vez.")
@@ -458,6 +561,19 @@ class BookingBot:
             "Te llega un correo con el detalle.",
         )
         log.info("reserva creada: %s", resultado.get("id"))
+
+    async def cancelar_reserva(
+        self, update: Update, context: ContextTypes.DEFAULT_TYPE
+    ) -> None:
+        """El usuario no quiere confirmar: se descarta el flujo."""
+        query = update.callback_query
+        if query is None:
+            return
+        await query.answer()
+        for clave in (CLAVE_SERVICIOS, CLAVE_SERVICIO, CLAVE_PROFESIONALES,
+                      CLAVE_PROFESIONAL, CLAVE_SLOTS, CLAVE_SLOT):
+            context.user_data.pop(clave, None)
+        await self._reply(update, "Listo, no reserve nada. Escribi /reservar cuando quieras.")
 
     # ----------------------------------------------------------------- listado
 
@@ -559,6 +675,25 @@ class BookingBot:
             update,
             f"Cita cancelada.{extra}\nTe llega un correo con la confirmacion.",
         )
+
+
+def _indice(data: Optional[str], prefijo: str) -> Optional[int]:
+    """Indice que viene en el callback_data, o None si no tiene ese formato.
+
+    Devolver None en vez de reventar con ValueError importa: un boton viejo o
+    un callback corrupto no puede dejar al usuario sin respuesta.
+    """
+    if not data or not data.startswith(prefijo):
+        return None
+    try:
+        return int(data[len(prefijo):])
+    except ValueError:
+        return None
+
+
+def _en_filas(botones: list[InlineKeyboardButton], por_fila: int = 2) -> list[list[InlineKeyboardButton]]:
+    """Parte los botones en filas: en el movil una fila de 12 es ilegible."""
+    return [botones[i:i + por_fila] for i in range(0, len(botones), por_fila)]
 
 
 def _duracion_del_servicio(api: BooklyApi, service_id: str) -> int:
@@ -665,9 +800,7 @@ def build_application(
     )
     application.add_handler(
         CallbackQueryHandler(
-            lambda update, context: update.callback_query.answer()
-            if update.callback_query
-            else None,
+            bot.cancelar_reserva,
             pattern=r"^no$",
         )
     )
@@ -677,5 +810,29 @@ def build_application(
             pattern=r"^cancelar:",
         )
     )
+
+    # Si un handler revienta (un boton viejo, un estado perdido, la API caida),
+    # el usuario se queda sin respuesta y parece que el bot se colgó. Con este
+    # manejador siempre se le avisa que algo fallo y como reintentar.
+    async def _error_de_actualizacion(
+        update: object, context: ContextTypes.DEFAULT_TYPE
+    ) -> None:
+        log.error("error manejando una actualizacion", exc_info=context.error)
+        query = getattr(update, "callback_query", None)
+        if query is not None:
+            try:
+                await query.answer()
+            except Exception:  # noqa: BLE001 - no podemos fallar otra vez
+                pass
+        message = getattr(update, "effective_message", None)
+        if message is not None:
+            try:
+                await message.reply_text(
+                    "Uy, algo fallo de mi lado. Escribi /reservar para empezar de nuevo."
+                )
+            except Exception:  # noqa: BLE001
+                pass
+
+    application.add_error_handler(_error_de_actualizacion)
 
     return application, bot

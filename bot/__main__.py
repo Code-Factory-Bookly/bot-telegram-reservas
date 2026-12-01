@@ -30,6 +30,12 @@ def _configure_logging(level: str) -> None:
         level=getattr(logging, level.upper(), logging.INFO),
         format="%(asctime)s %(levelname)-8s %(name)s: %(message)s",
     )
+    # httpx loguea la URL completa de cada peticion, y en las llamadas a la API
+    # de Telegram esa URL lleva el token del bot. A nivel INFO el token queda
+    # escrito en el log en texto plano.
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+    logging.getLogger("httpcore").setLevel(logging.WARNING)
+    logging.getLogger("telegram.ext.Application").setLevel(logging.WARNING)
 
 
 def _token() -> str:

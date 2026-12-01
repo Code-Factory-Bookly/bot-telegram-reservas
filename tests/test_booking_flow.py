@@ -162,10 +162,35 @@ def botones_del_ultimo() -> list[str]:
     return [b.text for fila in markup.inline_keyboard for b in fila]
 
 
+def callbacks_del_ultimo() -> list[str]:
+    markup = CTX.teclados[-1]
+    if markup is None:
+        return []
+    return [b.callback_data for fila in markup.inline_keyboard for b in fila]
+
+
+async def elegir_servicio(bot: BookingBot, indice: int = 0) -> None:
+    """Primer paso: elige un servicio del catalogo."""
+    await bot._show_services(UpdateCallback(""), "jwt", CTX)
+    await bot.elegir_profesional(UpdateCallback(f"svc:{indice}"), CTX)
+
+
+async def elegir_profesional(bot: BookingBot, indice: int = 0) -> None:
+    """Segundo paso: elige un profesional."""
+    await elegir_servicio(bot)
+    await bot.elegir_horario(UpdateCallback(f"prof:{indice}"), CTX)
+
+
+async def elegir_horario(bot: BookingBot, indice: int = 0) -> None:
+    """Tercer paso: elige un horario."""
+    await elegir_profesional(bot)
+    await bot.confirmar_reserva(UpdateCallback(f"slot:{indice}"), CTX)
+
+
 class TestCatalogo:
     @pytest.mark.asyncio
     async def test_muestra_los_servicios(self, bot: BookingBot) -> None:
-        await bot._show_services(UpdateCallback(""), "jwt")
+        await bot._show_services(UpdateCallback(""), "jwt", CTX)
 
         texto = CTX.respondidos[-1]
         assert "Elige el servicio" in texto
@@ -174,13 +199,20 @@ class TestCatalogo:
         assert "Corte clásico" in botones_del_ultimo()
 
     @pytest.mark.asyncio
+    async def test_el_callback_del_servicio_cabe_en_telegram(self, bot: BookingBot) -> None:
+        await bot._show_services(UpdateCallback(""), "jwt", CTX)
+
+        for data in callbacks_del_ultimo():
+            assert len(data.encode()) <= 64, data
+
+    @pytest.mark.asyncio
     async def test_sin_servicios_lo_dice(self) -> None:
         class SinServicios(BotFalso):
             def list_services(self):
                 return []
 
         bot = BookingBot(SinServicios())  # type: ignore[arg-type]
-        await bot._show_services(UpdateCallback(""), "jwt")
+        await bot._show_services(UpdateCallback(""), "jwt", CTX)
 
         assert "No hay servicios disponibles" in CTX.respondidos[-1]
 
@@ -191,7 +223,7 @@ class TestCatalogo:
                 raise ApiError(500, "fallo")
 
         bot = BookingBot(ConError())  # type: ignore[arg-type]
-        await bot._show_services(UpdateCallback(""), "jwt")
+        await bot._show_services(UpdateCallback(""), "jwt", CTX)
 
         assert "No pude leer el catalogo" in CTX.respondidos[-1]
 
@@ -199,9 +231,7 @@ class TestCatalogo:
 class TestProfesionales:
     @pytest.mark.asyncio
     async def test_muestra_los_profesionales_del_servicio(self, bot: BookingBot) -> None:
-        await bot.elegir_profesional(
-            UpdateCallback(f"svc:{SERVICIO.id}"), CTX
-        )
+        await elegir_servicio(bot)
 
         assert "Con que profesional" in CTX.respondidos[-1]
         assert "Cristian Lopez" in botones_del_ultimo()
@@ -214,7 +244,8 @@ class TestProfesionales:
 
         bot = BookingBot(SinProf())  # type: ignore[arg-type]
         bot.sessions.set(555, "c@bookly.local", "jwt")
-        await bot.elegir_profesional(UpdateCallback(f"svc:{SERVICIO.id}"), CTX)
+        await bot._show_services(UpdateCallback(""), "jwt", CTX)
+        await bot.elegir_profesional(UpdateCallback("svc:0"), CTX)
 
         assert "todavia no tiene profesionales" in CTX.respondidos[-1]
 
@@ -222,9 +253,7 @@ class TestProfesionales:
 class TestHorarios:
     @pytest.mark.asyncio
     async def test_muestra_horarios_con_dia_y_hora(self, bot: BookingBot) -> None:
-        await bot.elegir_horario(
-            UpdateCallback(f"prof:{SERVICIO.id}:{PROFESIONAL.id}"), CTX
-        )
+        await elegir_profesional(bot)
 
         texto = CTX.respondidos[-1]
         assert "Elige dia y hora" in texto
@@ -241,9 +270,9 @@ class TestHorarios:
 
         bot = BookingBot(SinHoras())  # type: ignore[arg-type]
         bot.sessions.set(555, "c@bookly.local", "jwt")
-        await bot.elegir_horario(
-            UpdateCallback(f"prof:{SERVICIO.id}:{PROFESIONAL.id}"), CTX
-        )
+        await bot._show_services(UpdateCallback(""), "jwt", CTX)
+        await bot.elegir_profesional(UpdateCallback("svc:0"), CTX)
+        await bot.elegir_horario(UpdateCallback("prof:0"), CTX)
 
         assert "no tiene horarios libres" in CTX.respondidos[-1]
 
@@ -251,28 +280,19 @@ class TestHorarios:
 class TestConfirmacion:
     @pytest.mark.asyncio
     async def test_pide_confirmacion_con_el_detalle(self, bot: BookingBot) -> None:
-        inicio = datetime.now() + timedelta(days=3)
-        iso = inicio.strftime("%Y-%m-%dT%H:%M:%S")
-
-        await bot.confirmar_reserva(
-            UpdateCallback(f"slot:{SERVICIO.id}:{PROFESIONAL.id}:{iso}"), CTX
-        )
+        await elegir_horario(bot)
 
         texto = CTX.respondidos[-1]
         assert "Confirma la reserva" in texto
         assert "Corte clásico" in texto
         assert "Cristian Lopez" in texto
-        assert inicio.strftime("%d/%m/%Y") in texto
         assert "Confirmar" in botones_del_ultimo()
 
     @pytest.mark.asyncio
     async def test_confirmar_crea_la_reserva(self, bot: BookingBot) -> None:
-        inicio = datetime.now() + timedelta(days=3)
-        iso = inicio.strftime("%Y-%m-%dT%H:%M:%S")
+        await elegir_horario(bot)
 
-        await bot.crear_reserva(
-            UpdateCallback(f"ok:{SERVICIO.id}:{PROFESIONAL.id}:{iso}"), CTX
-        )
+        await bot.crear_reserva(UpdateCallback("ok"), CTX)
 
         api = bot._api  # type: ignore[attr-defined]
         assert len(api.creadas) == 1
@@ -293,12 +313,9 @@ class TestConfirmacion:
 
         bot = BookingBot(ConError())  # type: ignore[arg-type]
         bot.sessions.set(555, "c@bookly.local", "jwt")
-        inicio = datetime.now() + timedelta(days=3)
-        iso = inicio.strftime("%Y-%m-%dT%H:%M:%S")
+        await elegir_horario(bot)
 
-        await bot.crear_reserva(
-            UpdateCallback(f"ok:{SERVICIO.id}:{PROFESIONAL.id}:{iso}"), CTX
-        )
+        await bot.crear_reserva(UpdateCallback("ok"), CTX)
 
         texto = CTX.respondidos[-1]
         assert "No pude crear la reserva" in texto

@@ -1,0 +1,124 @@
+================================================================================
+  BOOKLY — Cómo arrancar el bot de Telegram
+  Proyecto: bot-telegram-reservas
+================================================================================
+
+UBICACIÓN
+  /home/mista/Escritorio/udea/2026-II/calidad-software/Proyecto-FE/bot-telegram-reservas
+
+
+--------------------------------------------------------------------------------
+  1. COMANDO PRINCIPAL (el que se usa todos los días)
+--------------------------------------------------------------------------------
+
+  cd /home/mista/Escritorio/udea/2026-II/calidad-software/Proyecto-FE/bot-telegram-reservas
+  set -a && source .env && set +a
+  .venv/bin/python -m bot
+
+  (en una sola línea, para pegar directo en la terminal:)
+
+  cd /home/mista/Escritorio/udea/2026-II/calidad-software/Proyecto-FE/bot-telegram-reservas && set -a && source .env && set +a && .venv/bin/python -m bot
+
+
+--------------------------------------------------------------------------------
+  2. ARRANCAR EN SEGUNDO PLANO (para dejarlo corriendo y seguir trabajando)
+--------------------------------------------------------------------------------
+
+  cd /home/mista/Escritorio/udea/2026-II/calidad-software/Proyecto-FE/bot-telegram-reservas
+  set -a && source .env && set +a
+  setsid nohup .venv/bin/python -m bot > /tmp/bookly-bot.log 2>&1 &
+
+  Ver los logs en vivo:
+  tail -f /tmp/bookly-bot.log
+
+  Detenerlo:
+  pkill -f "venv/bin/python -m bot"
+
+
+--------------------------------------------------------------------------------
+  3. ANTES DE ARRANCAR: COMPROBAR QUE LA API RESPONDE
+--------------------------------------------------------------------------------
+
+  cd /home/mista/Escritorio/udea/2026-II/calidad-software/Proyecto-FE/bot-telegram-reservas
+  set -a && source .env && set +a
+  .venv/bin/python -m bot --check
+
+  Salida esperada:  "API OK. Token de 272 caracteres."
+
+  Si falla, el backend no está levantado: la API debe estar en
+  BOOKLY_API_URL (por defecto http://127.0.0.1:18080/api/v1).
+
+
+--------------------------------------------------------------------------------
+  4. VARIABLES DE ENTORNO
+--------------------------------------------------------------------------------
+
+  Todo está en el archivo .env (ya creado, con permisos 600 y en .gitignore):
+
+    TELEGRAM_BOT_TOKEN   token que entrega @BotFather (/newbot)   [obligatorio]
+    BOOKLY_API_URL       base de la API                            [por defecto: la de arriba]
+    BOOKLY_TIMEOUT       timeout de las llamadas HTTP en segundos  [15]
+    LOG_LEVEL            INFO | DEBUG                              [INFO]
+    CHECK_EMAIL          correo de prueba, solo para --check
+    CHECK_PASSWORD       contraseña de prueba, solo para --check
+
+  Cambiar el token:
+  nano .env      (o editarlo con cualquier editor)
+
+  Verificar que quedó bien:
+  grep -c . .env
+
+
+--------------------------------------------------------------------------------
+  5. INSTALAR LAS DEPENDENCIAS (solo la primera vez, o tras un `pip install -e`)
+--------------------------------------------------------------------------------
+
+  cd /home/mista/Escritorio/udea/2026-II/calidad-software/Proyecto-FE/bot-telegram-reservas
+  .venv/bin/pip install -e ".[dev]"
+
+  (el .venv ya existe y tiene todo instalado)
+
+
+--------------------------------------------------------------------------------
+  6. CORRER LOS TESTS
+--------------------------------------------------------------------------------
+
+  cd /home/mista/Escritorio/udea/2026-II/calidad-software/Proyecto-FE/bot-telegram-reservas
+  .venv/bin/python -m pytest -q
+
+  Solo los que no tocan la red (por defecto):
+  .venv/bin/python -m pytest -q
+
+  Con la API real (requiere backend arriba y credenciales en el entorno):
+  .venv/bin/python -m pytest -q -m integration
+
+
+--------------------------------------------------------------------------------
+  7. DESPUÉS DE TOCAR EL CÓDIGO: HAY QUE REINICIAR EL BOT
+--------------------------------------------------------------------------------
+
+  El bot carga el código al arrancar. Si tocaste bot/handlers.py o bot/api.py,
+  el proceso que sigue corriendo tiene la versión anterior en memoria:
+
+    pkill -f "venv/bin/python -m bot"
+    cd /home/mista/Escritorio/udea/2026-II/calidad-software/Proyecto-FE/bot-telegram-reservas
+    set -a && source .env && set +a
+    setsid nohup .venv/bin/python -m bot > /tmp/bookly-bot.log 2>&1 &
+
+  Esto es importante: durante las pruebas del 1 de diciembre el bot seguía
+  corriendo con el código viejo y por eso se veían servicios "E2E Test Service"
+  en el catálogo y errores 401 al cancelar.
+
+
+--------------------------------------------------------------------------------
+  8. RESUMEN RÁPIDO
+--------------------------------------------------------------------------------
+
+  Arrancar:   cd <ruta> && set -a && source .env && set +a && .venv/bin/python -m bot
+  Segundo plano: setsid nohup .venv/bin/python -m bot > /tmp/bookly-bot.log 2>&1 &
+  Logs:       tail -f /tmp/bookly-bot.log
+  Parar:      pkill -f "venv/bin/python -m bot"
+  Chequear:   .venv/bin/python -m bot --check
+  Tests:      .venv/bin/python -m pytest -q
+
+================================================================================
