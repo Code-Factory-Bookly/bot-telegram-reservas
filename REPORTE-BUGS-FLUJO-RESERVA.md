@@ -5,7 +5,7 @@
 **Fecha:** 2026-12-01
 **Origen:** prueba manual del flujo de reserva (1 de diciembre, 01:05–01:22) + prueba de humo contra la API real
 **Pruebas ejecutadas:** 60 unitarias (60 PASS) + 1 prueba de humo end-to-end contra la API real (PASS)
-**Bugs detectados:** 7 (1 crítico, 2 altos, 3 medios, 1 bajo) — 6 corregidos, 1 de backend abierto
+**Bugs detectados:** 7 (1 crítico, 2 altos, 3 medios, 1 bajo) — 7 corregidos
 
 > Cada bug está en formato listo para crear como Work Item. Los pasos de reproducción están escritos en lenguaje simple, sin comandos técnicos.
 
@@ -20,7 +20,7 @@
 | BOT-03 | ALTA | Seguridad / logs | **Corregido** | 1h |
 | BOT-04 | MEDIA | Catálogo de servicios | **Corregido** | 2-3h |
 | BOT-05 | MEDIA | Interfaz de botones | **Corregido** | 1-2h |
-| BOT-06 | MEDIA | Datos de prueba (E2E) | **Abierto (backend)** | 2-4h |
+| BOT-06 | MEDIA | Datos de prueba (E2E) | **Corregido** (frontend) | 2-4h |
 | BOT-07 | BAJA | Confirmación de reserva | **Corregido** | 1h |
 
 **Total estimado:** 13-20 horas-persona
@@ -193,15 +193,22 @@ Los botones se parten en filas de dos, que es lo que se ve bien en un teléfono.
 
 ---
 
-## BOT-06 — La suite E2E deja servicios de prueba en el catálogo
+## BOT-06 — La suite E2E dejaba servicios de prueba en el catálogo
 
-**Severidad:** MEDIA (datos) · **Estado:** **ABIERTO — es del backend, no del bot** · **Componente:** suite E2E / backend
+**Severidad:** MEDIA (datos) · **Estado:** **Corregido** (commit `039c6ee`, en el frontend) · **Componente:** suite E2E del frontend
 
 ### Descripción
 
-En la base de datos de desarrollo queda el servicio `E2E Test Service 1796066316951`, creado por la suite de pruebas end-to-end. Durante la sesión del 1 de diciembre el catálogo pasó de 15 a 14 servicios en medio de la conversación, lo que hace pensar al usuario que el bot está fallando.
+La prueba E2E del frontend "crear servicio válido redirige al detalle"
+(`frontend/tests/e2e/03-admin-services.spec.ts`) crea un servicio **real** en la base
+de datos de desarrollo, llamado `E2E Test Service <timestamp>`, y **nunca lo borra**.
 
-El bot ya lo filtra (no muestra los servicios cuyo nombre empieza por "E2E"), pero la base de datos se sigue ensuciando y el conteo le cambia al usuario en la cara.
+Cada corrida de la suite dejaba un servicio basura. Durante la sesión del 1 de
+diciembre el catálogo pasó de 15 a 14 servicios en medio de la conversación, lo que
+hizo pensar que el bot fallaba.
+
+El bot ya lo filtraba (no muestra los servicios cuyo nombre empieza por "E2E"), pero
+la base se seguía ensuciando sola.
 
 ### Pasos de reproducción
 
@@ -210,9 +217,18 @@ El bot ya lo filtra (no muestra los servicios cuyo nombre empieza por "E2E"), pe
 3. **Resultado esperado:** el catálogo solo tiene servicios reales.
 4. **Resultado obtenido:** aparece `E2E Test Service 1796066316951`.
 
-### Acción sugerida
+### Solución
 
-La suite E2E debe borrar el servicio que crea al terminar (igual que borra las reservas que crea). Es un arreglo del lado del backend/QT, no del bot.
+La prueba ahora borra el servicio en un `finally`, con el mismo patrón que ya usa
+`04-admin-professionals.spec.ts`: primero las tablas hijas (`servicio_recurso` y
+`profesional_servicio`) y después `servicios`, por las claves foráneas.
+
+Además se limpió de la base el servicio que ya había quedado.
+
+### Criterio de aceptación
+
+- Tras correr la suite E2E, el catálogo queda igual que antes.
+- Estado verificado: **18 servicios reales, 0 de prueba.**
 
 ---
 
