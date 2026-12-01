@@ -54,6 +54,9 @@ class BotFalso:
         return [PROFESIONAL]
 
     def availability(self, token, professional_id, service_id, from_date, to_date):
+        # from_date/to_date pueden llegar como date o como texto ISO.
+        if isinstance(from_date, str):
+            from_date = datetime.fromisoformat(from_date).date()
         inicio = datetime(from_date.year, from_date.month, from_date.day, 9, 0)
         return [
             DayAvailability(
@@ -163,6 +166,18 @@ def botones_del_ultimo() -> list[str]:
 
 
 def callbacks_del_ultimo() -> list[str]:
+    """Los callback_data de los botones del ultimo mensaje.
+
+    El texto del boton es lo que ve el usuario ("01/12 · 2 horarios"); para
+    pulsar hay que mandar el callback_data ("dia:0").
+    """
+    markup = CTX.teclados[-1]
+    if markup is None:
+        return []
+    return [b.callback_data for fila in markup.inline_keyboard for b in fila]
+
+
+def callbacks_del_ultimo() -> list[str]:
     markup = CTX.teclados[-1]
     if markup is None:
         return []
@@ -181,10 +196,24 @@ async def elegir_profesional(bot: BookingBot, indice: int = 0) -> None:
     await bot.elegir_horario(UpdateCallback(f"prof:{indice}"), CTX)
 
 
-async def elegir_horario(bot: BookingBot, indice: int = 0) -> None:
-    """Tercer paso: elige un horario."""
+async def elegir_dia(bot: BookingBot) -> None:
+    """Llega hasta la pantalla de elegir dia.
+
+    `elegir_profesional` ya termina en esa pantalla: elige el servicio, el
+    profesional y lista los dias con horas libres.
+    """
     await elegir_profesional(bot)
-    await bot.confirmar_reserva(UpdateCallback(f"slot:{indice}"), CTX)
+
+
+async def elegir_horario(bot: BookingBot, indice: int = 0) -> None:
+    """Elige el dia y luego la hora, y llega a la confirmacion."""
+    await elegir_dia(bot)
+    await bot.ver_horarios_del_dia(
+        UpdateCallback(callbacks_del_ultimo()[0]), CTX
+    )
+    await bot.confirmar_reserva(
+        UpdateCallback(callbacks_del_ultimo()[indice]), CTX
+    )
 
 
 class TestCatalogo:
@@ -252,15 +281,30 @@ class TestProfesionales:
 
 class TestHorarios:
     @pytest.mark.asyncio
-    async def test_muestra_horarios_con_dia_y_hora(self, bot: BookingBot) -> None:
+    async def test_muestra_los_dias_con_horarios(self, bot: BookingBot) -> None:
         await elegir_profesional(bot)
 
         texto = CTX.respondidos[-1]
-        assert "Elige dia y hora" in texto
+        assert "Elige el dia" in texto
         botones = botones_del_ultimo()
-        assert len(botones) == 2
-        # El boton lleva dia y hora para que se entienda de un vistazo.
-        assert "/" in botones[0] and ":" in botones[0]
+        # Un boton por dia, con la cantidad de horas libres.
+        assert len(botones) == 1
+        assert "horarios" in botones[0]
+
+    @pytest.mark.asyncio
+    async def test_muestra_las_horas_del_dia_elegido(self, bot: BookingBot) -> None:
+        await elegir_dia(bot)
+        dia = callbacks_del_ultimo()[0]
+
+        await bot.ver_horarios_del_dia(UpdateCallback(dia), CTX)
+
+        texto = CTX.respondidos[-1]
+        assert "Horas libres" in texto
+        # Los dos horarios del dia mas el boton de volver.
+        botones = botones_del_ultimo()
+        assert len(botones) == 3
+        assert ":" in botones[0]
+        assert "Otro dia" in botones[-1]
 
     @pytest.mark.asyncio
     async def test_sin_horarios_lo_dice(self) -> None:

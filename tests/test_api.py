@@ -263,3 +263,50 @@ class TestCancelBooking:
 
         api_con(handler).cancel_booking("jwt-123", RESERVA["id"], "x" * 900)
         assert len(capturado["body"]["reason"]) == 500  # type: ignore[index]
+
+
+class TestAvailabilityConFechas:
+    """La disponibilidad se consulta con la ventana y con un dia concreto.
+
+    El cliente acepta `date` (ventana de busqueda) y texto ISO (un dia), y
+    en los dos casos el backend espera el formato yyyy-MM-dd.
+    """
+
+    def _api(self, capturado):
+        def handler(request: httpx.Request) -> httpx.Response:
+            capturado.update(dict(request.url.params))
+            return httpx.Response(
+                200,
+                json={
+                    "professionalId": "p",
+                    "serviceId": "s",
+                    "durationMinutes": 45,
+                    "from": "2026-12-03",
+                    "to": "2026-12-03",
+                    "available": True,
+                    "message": None,
+                    "days": [],
+                },
+            )
+
+        return api_con(handler)
+
+    def test_acepta_un_objeto_date(self) -> None:
+        from datetime import date
+
+        capturado: dict[str, object] = {}
+        self._api(capturado).availability(
+            "jwt", "prof", "svc", date(2026, 12, 3), date(2026, 12, 9)
+        )
+
+        assert capturado["desde"] == "2026-12-03"
+        assert capturado["hasta"] == "2026-12-09"
+
+    def test_acepta_texto_iso(self) -> None:
+        capturado: dict[str, object] = {}
+        self._api(capturado).availability(
+            "jwt", "prof", "svc", "2026-12-03", "2026-12-03"
+        )
+
+        assert capturado["desde"] == "2026-12-03"
+        assert capturado["hasta"] == "2026-12-03"

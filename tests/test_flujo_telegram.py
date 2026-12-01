@@ -55,6 +55,9 @@ class BotFalso:
         return [PROFESIONAL, PROFESIONAL_2]
 
     def availability(self, token, professional_id, service_id, from_date, to_date):
+        # from_date/to_date pueden llegar como date o como texto ISO.
+        if isinstance(from_date, str):
+            from_date = datetime.fromisoformat(from_date).date()
         inicio = datetime(from_date.year, from_date.month, from_date.day, 9, 0)
         return [
             DayAvailability(
@@ -201,18 +204,23 @@ class TestFlujoCompleto:
         assert "Con que profesional" in CTX.respondidos[-1]
         prof = callbacks_del_ultimo()[0]
 
-        # 3. dia y hora
+        # 3. dia
         await bot.elegir_horario(UpdateCallback(prof), CTX)
-        assert "Elige dia y hora" in CTX.respondidos[-1]
+        assert "Elige el dia" in CTX.respondidos[-1]
+        dia = callbacks_del_ultimo()[0]
+
+        # 4. hora dentro del dia
+        await bot.ver_horarios_del_dia(UpdateCallback(dia), CTX)
+        assert "Horas libres" in CTX.respondidos[-1]
         slot = callbacks_del_ultimo()[0]
 
-        # 4. confirmacion
+        # 5. confirmacion
         await bot.confirmar_reserva(UpdateCallback(slot), CTX)
         assert "Confirma la reserva" in CTX.respondidos[-1]
         ok = [d for d in callbacks_del_ultimo() if d.startswith("ok")]
         assert ok, "falta el boton de confirmar"
 
-        # 5. reserva creada
+        # 6. reserva creada
         await bot.crear_reserva(UpdateCallback(ok[0]), CTX)
         assert "Reserva confirmada" in CTX.respondidos[-1]
 
@@ -229,6 +237,7 @@ class TestFlujoCompleto:
         await bot._show_services(UpdateCallback(""), "jwt", CTX)
         await bot.elegir_profesional(UpdateCallback(callbacks_del_ultimo()[1]), CTX)
         await bot.elegir_horario(UpdateCallback(callbacks_del_ultimo()[0]), CTX)
+        await bot.ver_horarios_del_dia(UpdateCallback(callbacks_del_ultimo()[0]), CTX)
         await bot.confirmar_reserva(UpdateCallback(callbacks_del_ultimo()[0]), CTX)
         await bot.crear_reserva(
             UpdateCallback([d for d in callbacks_del_ultimo() if d.startswith("ok")][0]), CTX

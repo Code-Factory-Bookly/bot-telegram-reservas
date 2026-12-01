@@ -70,6 +70,8 @@ CLAVE_PROFESIONALES = "reserva:profesionales"  # lista de ids de profesionales
 CLAVE_PROFESIONAL = "reserva:profesional"      # id del profesional elegido
 CLAVE_SLOTS = "reserva:slots"                  # lista de horarios (ISO)
 CLAVE_SLOT = "reserva:slot"                    # horario elegido (ISO)
+CLAVE_DIAS = "reserva:dias"                    # fechas disponibles (ISO)
+CLAVE_SLOTS_DIA = "reserva:slots-dia"           # horarios del dia elegido (ISO)
 
 HELP_TEXT = (
     "<b>BOOKLY</b> — tus reservas por Telegram.\n\n"
@@ -133,6 +135,88 @@ class BookingBot:
         context.user_data.pop("accion", None)
         await self._reply(update, "Sesion cerrada. Hasta la proxima.")
         return ConversationHandler.END
+
+    async def horarios(
+        self, update: Update, context: ContextTypes.DEFAULT_TYPE
+    ) -> int:
+        """Muestra los horarios de una fecha concreta.
+
+        `/horarios` lista los dias con horas libres del servicio y profesional
+        que ya se eligieron. `/horarios 2026-12-08` (o `08/12`) va directo a
+        ese dia.
+        """
+        message = update.effective_message
+        texto = (message.text or "") if message else ""
+        partes = texto.split(maxsplit=1)
+        fecha_pedida = partes[1].strip() if len(partes) > 1 else ""
+
+        service_id = context.user_data.get(CLAVE_SERVICIO)
+        professional_id = context.user_data.get(CLAVE_PROFESIONAL)
+        if not service_id or not professional_id:
+            await self._reply(
+                update,
+                "Primero elegi servicio y profesional con /reservar, "
+                "despues usame /horarios.",
+            )
+            return ConversationHandler.END
+
+        token = self._token(update)
+        if token is None:
+            await self._reply(update, "Tu sesion expiro. Escribi /reservar otra vez.")
+            return ConversationHandler.END
+
+        if fecha_pedida:
+            fecha = _normalizar_fecha(fecha_pedida)
+            if fecha is None:
+                await self._reply(
+                    update,
+                    "No entiendo la fecha. Usame el formato 2026-12-08 o 08/12.",
+                )
+                return ConversationHandler.END
+            await self._mostrar_horarios_de(update, context, token, fecha)
+            return ConversationHandler.END
+
+        dias = self._dias_disponibles(token, professional_id, service_id)
+        if dias is None:
+            await self._reply(update, "No pude ver la disponibilidad.")
+            return ConversationHandler.END
+
+        con_horarios = [d for d in dias if d.slots]
+        if not con_horarios:
+            await self._reply(
+                update, "Ese profesional no tiene horarios libres en los proximos dias."
+            )
+            return ConversationHandler.END
+
+        await self._mostrar_dias(update, context, con_horarios)
+        return ConversationHandler.END
+
+    async def _mostrar_horarios_de(
+        self, update, context, token: str, fecha: str
+    ) -> None:
+        """Muestra los horarios libres de una fecha, sin agendar."""
+        service_id = context.user_data.get(CLAVE_SERVICIO)
+        professional_id = context.user_data.get(CLAVE_PROFESIONAL)
+        try:
+            dias = self.api.availability(
+                token, professional_id, service_id, fecha, fecha
+            )
+        except ApiError as exc:
+            await self._reply(update, f"No pude ver los horarios: {exc.message}")
+            return
+
+        slots = [s for d in dias for s in d.slots]
+        if not slots:
+            await self._reply(
+                update, f"El {_etiqueta_dia_larga(fecha)} no tiene horas libres."
+            )
+            return
+
+        lineas = [f"<b>Horas libres del {_etiqueta_dia_larga(fecha)}</b>", ""]
+        for s in slots:
+            lineas.append(f"• {s.start_time:%H:%M}")
+
+        await self._reply(update, "\n".join(lineas))
 
     async def servicios(
         self, update: Update, context: ContextTypes.DEFAULT_TYPE
@@ -385,7 +469,7 @@ class BookingBot:
     async def elegir_horario(
         self, update: Update, context: ContextTypes.DEFAULT_TYPE
     ) -> None:
-        """Tercer paso: elegir dia y hora."""
+        """Tercer paso: elegir el dia."""
         query = update.callback_query
         chat = update.effective_chat
         if query is None or chat is None:
@@ -409,48 +493,127 @@ class BookingBot:
             await self._reply(update, "Tu sesion expiro. Escribi /reservar otra vez.")
             return
 
-        hoy = datetime.now().date()
-        hasta = hoy + timedelta(days=DIAS_BUSQUEDA)
-        try:
-            dias = self.api.availability(
-                token, professional_id, service_id, hoy, hasta
-            )
-        except ApiError as exc:
-            await self._reply(update, f"No pude ver la disponibilidad: {exc.message}")
+        dias = self._dias_disponibles(token, professional_id, service_id)
+        if dias is None:
             return
 
-        botones = []
-        lineas = ["<b>Elige dia y hora</b>", ""]
-        slots: list[str] = []
-        for dia in dias:
-            for slot in dia.slots:
-                if len(botones) >= MAX_HORARIOS:
-                    break
-                iso = slot.start_time.strftime("%Y-%m-%dT%H:%M:%S")
-                slots.append(iso)
-                botones.append(
-                    InlineKeyboardButton(
-                        f"{dia.date[8:10]}/{dia.date[5:7]} {slot.start_time:%H:%M}",
-                        callback_data=f"slot:{len(slots) - 1}",
-                    )
-                )
-                lineas.append(f"• {dia.date} {slot.start_time:%H:%M}")
-            if len(botones) >= MAX_HORARIOS:
-                break
-
-        if not botones:
+        # Solo los dias que tienen alguna hora libre.
+        con_horarios = [d for d in dias if d.slots]
+        if not con_horarios:
             await self._reply(
                 update,
                 "Ese profesional no tiene horarios libres en los proximos dias.",
             )
             return
 
-        context.user_data[CLAVE_SLOTS] = slots
+        await self._mostrar_dias(update, context, con_horarios)
+
+    async def _mostrar_dias(
+        self, update: Update, context: ContextTypes.DEFAULT_TYPE, dias: list
+    ) -> None:
+        """Muestra los dias con horas libres, con un boton por dia."""
+        fechas = [d.date for d in dias]
+        context.user_data[CLAVE_DIAS] = fechas
+
+        botones = [
+            InlineKeyboardButton(
+                f"{_etiqueta_dia(d.date)} · {len(d.slots)} horarios",
+                callback_data=f"dia:{i}",
+            )
+            for i, d in enumerate(dias)
+        ]
+        lineas = [
+            "<b>Elige el dia</b>",
+            "",
+            f"Estos son los proximos {DIAS_BUSQUEDA} dias con horas libres.",
+        ]
+
         await self._reply(
             update,
             "\n".join(lineas),
             reply_markup=InlineKeyboardMarkup(_en_filas(botones, 2)),
         )
+
+    async def ver_horarios_del_dia(
+        self, update: Update, context: ContextTypes.DEFAULT_TYPE
+    ) -> None:
+        """Cuarto paso: elegir la hora dentro del dia elegido."""
+        query = update.callback_query
+        chat = update.effective_chat
+        if query is None or chat is None:
+            return
+        await query.answer()
+
+        # "← Otro dia" vuelve a la lista de dias.
+        if (query.data or "") == "dia:volver":
+            await self._mostrar_dias(update, context)
+            return
+
+        indice = _indice(query.data, "dia:")
+        fechas = context.user_data.get(CLAVE_DIAS) or []
+        service_id = context.user_data.get(CLAVE_SERVICIO)
+        professional_id = context.user_data.get(CLAVE_PROFESIONAL)
+        if indice is None or not (0 <= indice < len(fechas)) or not service_id or not professional_id:
+            await self._reply(
+                update,
+                "La conversacion se reinicio. Escribi /reservar para empezar de nuevo.",
+            )
+            return
+
+        token = self._token(update)
+        if token is None:
+            await self._reply(update, "Tu sesion expiro. Escribi /reservar otra vez.")
+            return
+
+        fecha = fechas[indice]
+        try:
+            dias = self.api.availability(
+                token, professional_id, service_id, fecha, fecha
+            )
+        except ApiError as exc:
+            await self._reply(update, f"No pude ver los horarios: {exc.message}")
+            return
+
+        slots = [s for d in dias for s in d.slots]
+        if not slots:
+            await self._reply(
+                update, f"El {fecha} ya no tiene horarios libres. Escribe /reservar otra vez."
+            )
+            return
+
+        isos = [s.start_time.strftime("%Y-%m-%dT%H:%M:%S") for s in slots]
+        context.user_data[CLAVE_SLOTS_DIA] = isos
+        context.user_data[CLAVE_SLOTS] = isos
+
+        botones = [
+            InlineKeyboardButton(
+                f"{s.start_time:%H:%M}",
+                callback_data=f"slot:{i}",
+            )
+            for i, s in enumerate(slots)
+        ]
+        botones.append(
+            InlineKeyboardButton("← Otro dia", callback_data="dia:volver")
+        )
+
+        lineas = [f"<b>Horas libres del {_etiqueta_dia_larga(fecha)}</b>", ""]
+        for s in slots:
+            lineas.append(f"• {s.start_time:%H:%M}")
+
+        await self._reply(
+            update,
+            "\n".join(lineas),
+            reply_markup=InlineKeyboardMarkup(_en_filas(botones, 3)),
+        )
+
+    def _dias_disponibles(self, token, professional_id, service_id):
+        """Dias con disponibilidad en la ventana de busqueda, o None si falla."""
+        hoy = datetime.now().date()
+        hasta = hoy + timedelta(days=DIAS_BUSQUEDA)
+        try:
+            return self.api.availability(token, professional_id, service_id, hoy, hasta)
+        except ApiError as exc:
+            return None
 
     async def confirmar_reserva(
         self, update: Update, context: ContextTypes.DEFAULT_TYPE
@@ -677,6 +840,44 @@ class BookingBot:
         )
 
 
+def _etiqueta_dia(fecha_iso: str) -> str:
+    """Fecha corta para un boton: "08/12"."""
+    return f"{fecha_iso[8:10]}/{fecha_iso[5:7]}"
+
+
+def _etiqueta_dia_larga(fecha_iso: str) -> str:
+    """Fecha con dia de la semana: "lunes 08/12"."""
+    try:
+        dia = datetime.fromisoformat(fecha_iso).strftime("%A")
+    except ValueError:
+        dia = ""
+    meses = {
+        "Monday": "lunes", "Tuesday": "martes", "Wednesday": "miercoles",
+        "Thursday": "jueves", "Friday": "viernes", "Saturday": "sabado",
+        "Sunday": "domingo",
+    }
+    nombre = meses.get(dia, "")
+    return f"{nombre} {_etiqueta_dia(fecha_iso)}" if nombre else _etiqueta_dia(fecha_iso)
+
+
+def _nombre_profesional(dias) -> str:
+    """Nombre del profesional, si se pudo deducir."""
+    return "ese profesional"
+
+
+def _normalizar_fecha(texto: str) -> Optional[str]:
+    """Acepta "2026-12-08" o "08/12" y devuelve "2026-12-08"."""
+    texto = texto.strip()
+    try:
+        if "/" in texto:
+            dia, mes = texto.split("/")[:2]
+            anio = datetime.now().year
+            return datetime(int(anio), int(mes), int(dia)).strftime("%Y-%m-%d")
+        return datetime.fromisoformat(texto).strftime("%Y-%m-%d")
+    except (ValueError, TypeError):
+        return None
+
+
 def _indice(data: Optional[str], prefijo: str) -> Optional[int]:
     """Indice que viene en el callback_data, o None si no tiene ese formato.
 
@@ -771,6 +972,7 @@ def build_application(
     application.add_handler(CommandHandler("salir", bot.logout))
     application.add_handler(CommandHandler("reservar", bot.reservar))
     application.add_handler(CommandHandler("servicios", bot.servicios))
+    application.add_handler(CommandHandler("horarios", bot.horarios))
     # Los handlers de botones van del mas especifico al mas general: cada
     # uno lleva su patron. Sin el patron, el de "cancelar" capturaba tambien
     # los botones de servicio y profesional y los tomaba por una reserva.
@@ -784,6 +986,12 @@ def build_application(
         CallbackQueryHandler(
             bot.elegir_horario,
             pattern=r"^prof:",
+        )
+    )
+    application.add_handler(
+        CallbackQueryHandler(
+            bot.ver_horarios_del_dia,
+            pattern=r"^dia:",
         )
     )
     application.add_handler(

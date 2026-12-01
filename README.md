@@ -25,18 +25,28 @@ solo traduce la conversación y muestra el mensaje que le llega.
 | Comando | Qué hace |
 |---|---|
 | `/start` | Mensaje de bienvenida |
-| `/reservar` | Agenda una cita: servicio → profesional → día y hora → confirmar |
+| `/reservar` | Agenda una cita: servicio → profesional → día → hora → confirmar |
+| `/horarios` | Ver los horarios de una fecha concreta |
 | `/reservas` | Lista las próximas citas del cliente |
 | `/cancelar` | Lista las citas cancelables con botones |
 | `/salir` | Cierra la sesión del chat |
 
-El flujo de reserva es de cinco pasos, todos con botones:
+El flujo de reserva es de seis pasos, todos con botones:
 
 1. **Servicio** — el catálogo con su duración.
 2. **Profesional** — los que ofrecen ese servicio.
-3. **Día y hora** — las franjas libres de los próximos 7 días.
-4. **Confirmación** — el detalle de la cita antes de crearla.
-5. **Listo** — la reserva creada.
+3. **Día** — un botón por día con la cantidad de horas libres.
+4. **Hora** — las franjas de ese día, con un botón para volver a la lista de días.
+5. **Confirmación** — el detalle de la cita antes de crearla.
+6. **Listo** — la reserva creada.
+
+Para consultar los horarios de una fecha sin agendar:
+
+```
+/horarios                 → los días con horas libres
+/horarios 2026-12-08      → las horas de ese día
+/horarios 08/12           → lo mismo, con el formato corto
+```
 
 Si la cita queda a menos de 2 horas, el bot avisa antes de confirmar: el
 backend exige ese margen para poder cancelarla después, y conviene saberlo
@@ -95,7 +105,9 @@ bot-telegram-reservas/
 │   ├── test_api.py          # contrato con la API (HTTP simulado)
 │   ├── test_format.py       # formato de mensajes y sesiones
 │   ├── test_conversation.py # flujo de autenticación
-│   └── test_booking_flow.py # flujo de reserva
+│   ├── test_booking_flow.py # flujo de reserva
+│   ├── test_horarios.py     # consulta de horarios por fecha
+│   └── test_flujo_telegram.py # recorrido completo y botones
 ├── .env.example
 └── pyproject.toml
 ```

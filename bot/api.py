@@ -155,6 +155,13 @@ def _parse_datetime(value: str) -> datetime:
         return datetime.min
 
 
+def _como_iso(valor: "date | str") -> str:
+    """Fecha en formato ISO, venga como `date` o como texto."""
+    if isinstance(valor, str):
+        return valor
+    return valor.isoformat()
+
+
 def _parse_price(value: Any) -> Optional[float]:
     try:
         return float(value) if value is not None else None
@@ -282,18 +289,20 @@ class BooklyApi:
         token: str,
         professional_id: str,
         service_id: str,
-        from_date: date,
-        to_date: date,
+        from_date: "date | str",
+        to_date: "date | str",
     ) -> list[DayAvailability]:
         """Franjas libres de un profesional para un servicio, por dia.
 
         El backend exige los cuatro parametros; si falta alguno responde 400.
+        Las fechas admiten un `date` o un texto ISO: el bot consulta la
+        ventana con fechas y un dia concreto con texto.
         """
         params = {
             "profesionalId": professional_id,
             "servicioId": service_id,
-            "desde": from_date.isoformat(),
-            "hasta": to_date.isoformat(),
+            "desde": _como_iso(from_date),
+            "hasta": _como_iso(to_date),
         }
         response = self._client.get(
             f"{self.base_url}/disponibilidad",
