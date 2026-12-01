@@ -111,7 +111,23 @@ UBICACIÓN
 
 
 --------------------------------------------------------------------------------
-  8. RESUMEN RÁPIDO
+  8. NO ROMPAS EL POLLING
+--------------------------------------------------------------------------------
+
+  El bot lee Telegram con getUpdates (long polling). Si se consulta esa API a
+  mano desde otra terminal, Telegram corta la conexion del bot y este falla con:
+
+      Conflict: terminated by other getUpdates request
+
+  y se queda reintentando. Para ver si el bot esta vivo, NO se llama a
+  getUpdates: basta con mirar las conexiones TCP a Telegram.
+
+      ss -tan | grep 149.154
+
+  Para comprobar que responde, se le escribe desde el chat de Telegram.
+
+--------------------------------------------------------------------------------
+  9. RESUMEN RÁPIDO
 --------------------------------------------------------------------------------
 
   Arrancar:   cd <ruta> && set -a && source .env && set +a && .venv/bin/python -m bot
