@@ -33,7 +33,7 @@ from telegram.ext import (
     filters,
 )
 
-from .api import ApiError, AuthError, BooklyApi, Booking
+from .api import ApiError, AuthError, BooklyApi, Booking, Service
 from .sessions import SessionStore
 
 log = logging.getLogger(__name__)
@@ -42,10 +42,20 @@ log = logging.getLogger(__name__)
 # usuario no llegue tarde y encuentre la puerta cerrada.
 MIN_ADVANCE_MINUTES = 120
 
-ESPERANDO_CORREO, ESPERANDO_CONTRASENA, LISTO = range(3)
+# Estados de la conversacion de autenticacion. Al terminar la
+# autenticacion se cierra el flujo (ConversationHandler.END): a partir de ahi
+# el usuario ya tiene sesion y usa los comandos directamente.
+ESPERANDO_CORREO, ESPERANDO_CONTRASENA = range(2)
+
+# Cuantos servicios y horarios se muestran por mensaje. Telegram tolera
+# bastante, pero una lista de 40 botones es ilegible en el movil.
+MAX_SERVICIOS = 12
+MAX_HORARIOS = 10
+DIAS_BUSQUEDA = 7
 
 HELP_TEXT = (
     "<b>BOOKLY</b> — tus reservas por Telegram.\n\n"
+    "<b>/reservar</b> — agendar una cita\n"
     "<b>/reservas</b> — ver tus proximas citas\n"
     "<b>/cancelar</b> — cancelar una cita\n"
     "<b>/salir</b> — cerrar la sesion"
@@ -106,6 +116,19 @@ class BookingBot:
             return ESPERANDO_CORREO
 
         await self._show_upcoming(update, token)
+        return ConversationHandler.END
+
+    async def reservar(
+        self, update: Update, context: ContextTypes.DEFAULT_TYPE
+    ) -> int:
+        """Muestra el catalogo para elegir servicio."""
+        token = self.sessions.get(self._chat_id(update))
+        if token is None:
+            context.user_data["accion"] = "reservar"
+            await self._reply(update, "Para reservar necesito tu correo de BOOKLY.")
+            return ESPERANDO_CORREO
+
+        await self._show_services(update, token)
         return ConversationHandler.END
 
     async def cancel(
@@ -174,9 +197,230 @@ class BookingBot:
         accion = context.user_data.pop("accion", "reservas")
         if accion == "cancelar":
             await self._show_cancellable(update, token)
+        elif accion == "reservar":
+            await self._show_services(update, token)
         else:
             await self._show_upcoming(update, token)
         return ConversationHandler.END
+
+    # --------------------------------------------------------------- reservar
+
+    async def _show_services(self, update: Update, token: str) -> None:
+        """Primer paso: elegir servicio."""
+        try:
+            servicios = self.api.list_services()
+        except ApiError as exc:
+            await self._reply(update, f"No pude leer el catalogo: {exc.message}")
+            return
+
+        if not servicios:
+            await self._reply(update, "No hay servicios disponibles todavia.")
+            return
+
+        botones = []
+        lineas = ["<b>Elige el servicio</b>", ""]
+        for servicio in servicios[:MAX_SERVICIOS]:
+            minutos = f" · {servicio.duration_minutes} min" if servicio.duration_minutes else ""
+            lineas.append(f"• {servicio.name}{minutos}")
+            botones.append(
+                InlineKeyboardButton(
+                    servicio.name[:30],
+                    callback_data=f"svc:{servicio.id}",
+                )
+            )
+
+        teclado = InlineKeyboardMarkup([botones])
+        await self._reply(update, "\n".join(lineas), reply_markup=teclado)
+
+        if len(servicios) > MAX_SERVICIOS:
+            await self._reply(
+                update,
+                f"Hay {len(servicios)} servicios; te muestro los primeros "
+                f"{MAX_SERVICIOS}. Escribi /servicios para ver el catalogo completo.",
+            )
+
+    async def elegir_profesional(
+        self, update: Update, context: ContextTypes.DEFAULT_TYPE
+    ) -> None:
+        """Segundo paso: elegir con que profesional."""
+        query = update.callback_query
+        chat = update.effective_chat
+        if query is None or chat is None:
+            return
+        await query.answer()
+
+        service_id = (query.data or "").split(":", 1)[-1]
+        token = self.sessions.get(chat.id)
+        if token is None:
+            await self._reply(update, "Tu sesion expiro. Escribi /reservar otra vez.")
+            return
+
+        try:
+            profesionales = self.api.professionals_for_service(service_id)
+        except ApiError as exc:
+            await self._reply(update, f"No pude ver los profesionales: {exc.message}")
+            return
+
+        if not profesionales:
+            await self._reply(update, "Ese servicio todavia no tiene profesionales.")
+            return
+
+        botones = [
+            InlineKeyboardButton(
+                profesional.full_name[:30],
+                callback_data=f"prof:{service_id}:{profesional.id}",
+            )
+            for profesional in profesionales
+        ]
+        await self._reply(
+            update,
+            "<b>Con que profesional?</b>",
+            reply_markup=InlineKeyboardMarkup([botones]),
+        )
+
+    async def elegir_horario(
+        self, update: Update, context: ContextTypes.DEFAULT_TYPE
+    ) -> None:
+        """Tercer paso: elegir dia y hora."""
+        query = update.callback_query
+        chat = update.effective_chat
+        if query is None or chat is None:
+            return
+        await query.answer()
+
+        _, service_id, professional_id = (query.data or "").split(":", 2)
+        token = self.sessions.get(chat.id)
+        if token is None:
+            await self._reply(update, "Tu sesion expiro. Escribi /reservar otra vez.")
+            return
+
+        hoy = datetime.now().date()
+        hasta = hoy + timedelta(days=DIAS_BUSQUEDA)
+        try:
+            dias = self.api.availability(
+                token, professional_id, service_id, hoy, hasta
+            )
+        except ApiError as exc:
+            await self._reply(update, f"No pude ver la disponibilidad: {exc.message}")
+            return
+
+        botones = []
+        lineas = ["<b>Elige dia y hora</b>", ""]
+        mostrados = 0
+        for dia in dias:
+            for slot in dia.slots:
+                if mostrados >= MAX_HORARIOS:
+                    break
+                botones.append(
+                    InlineKeyboardButton(
+                        f"{dia.date[8:10]}/{dia.date[5:7]} {slot.start_time:%H:%M}",
+                        callback_data=f"slot:{service_id}:{professional_id}:{slot.start_time:%Y-%m-%dT%H:%M:%S}",
+                    )
+                )
+                lineas.append(f"• {dia.date} {slot.start_time:%H:%M}")
+                mostrados += 1
+            if mostrados >= MAX_HORARIOS:
+                break
+
+        if not botones:
+            await self._reply(
+                update,
+                "Ese profesional no tiene horarios libres en los proximos dias.",
+            )
+            return
+
+        await self._reply(
+            update,
+            "\n".join(lineas),
+            reply_markup=InlineKeyboardMarkup([botones]),
+        )
+
+    async def confirmar_reserva(
+        self, update: Update, context: ContextTypes.DEFAULT_TYPE
+    ) -> None:
+        """Cuarto paso: confirmar y crear la reserva."""
+        query = update.callback_query
+        chat = update.effective_chat
+        if query is None or chat is None:
+            return
+        await query.answer()
+
+        _, service_id, professional_id, start_iso = (query.data or "").split(":", 3)
+        token = self.sessions.get(chat.id)
+        if token is None:
+            await self._reply(update, "Tu sesion expiro. Escribi /reservar otra vez.")
+            return
+
+        inicio = datetime.fromisoformat(start_iso)
+        try:
+            servicios = {s.id: s for s in self.api.list_services()}
+            profesionales = {
+                p.id: p for p in self.api.professionals_for_service(service_id)
+            }
+        except ApiError as exc:
+            await self._reply(update, f"No pude leer los datos: {exc.message}")
+            return
+
+        servicio = servicios.get(service_id)
+        profesional = profesionales.get(professional_id)
+
+        botones = [
+            InlineKeyboardButton(
+                "Confirmar", callback_data=f"ok:{service_id}:{professional_id}:{start_iso}"
+            ),
+            InlineKeyboardButton("Cancelar", callback_data="no"),
+        ]
+        texto = (
+            "<b>Confirma la reserva</b>\n"
+            f"Servicio: {servicio.name if servicio else '?'}\n"
+            f"Profesional: {profesional.full_name if profesional else '?'}\n"
+            f"Fecha: {inicio:%d/%m/%Y %H:%M}"
+        )
+        # Aviso: el backend exige 2 horas para poder cancelar despues. Si la
+        # cita queda dentro de ese margen, el cliente tiene que saberlo antes
+        # de confirmar y no despues.
+        if inicio - datetime.now() < timedelta(minutes=MIN_ADVANCE_MINUTES):
+            texto += (
+                "\n\n<i>Ojo: esta cita queda a menos de 2 horas, asi que "
+                "despues no se podra cancelar.</i>"
+            )
+
+        await self._reply(update, texto, reply_markup=InlineKeyboardMarkup([botones]))
+
+    async def crear_reserva(
+        self, update: Update, context: ContextTypes.DEFAULT_TYPE
+    ) -> None:
+        """Quinto paso: la reserva confirmada."""
+        query = update.callback_query
+        chat = update.effective_chat
+        if query is None or chat is None:
+            return
+        await query.answer()
+
+        _, service_id, professional_id, start_iso = (query.data or "").split(":", 3)
+        token = self.sessions.get(chat.id)
+        if token is None:
+            await self._reply(update, "Tu sesion expiro. Escribi /reservar otra vez.")
+            return
+
+        inicio = datetime.fromisoformat(start_iso)
+        fin = inicio + timedelta(minutes=_duracion_del_servicio(self.api, service_id))
+
+        try:
+            resultado = self.api.create_booking(
+                token, professional_id, service_id, inicio, fin
+            )
+        except ApiError as exc:
+            await self._reply(update, f"No pude crear la reserva: {exc.message}")
+            return
+
+        await self._reply(
+            update,
+            "Reserva confirmada.\n"
+            f"Fecha: {inicio:%d/%m/%Y %H:%M}\n"
+            "Te llega un correo con el detalle.",
+        )
+        log.info("reserva creada: %s", resultado.get("id"))
 
     # ----------------------------------------------------------------- listado
 
@@ -280,6 +524,22 @@ class BookingBot:
         )
 
 
+def _duracion_del_servicio(api: BooklyApi, service_id: str) -> int:
+    """Duracion del servicio en minutos, para calcular el fin de la cita.
+
+    Si el catalogo no se puede leer se asume una hora: el backend es el que
+    valida que la cita dure lo que el servicio, asi que un valor aproximado
+    solo afecta al texto que ve el usuario, no a la reserva.
+    """
+    try:
+        for servicio in api.list_services():
+            if servicio.id == service_id:
+                return servicio.duration_minutes or 60
+    except ApiError:
+        pass
+    return 60
+
+
 def _format_booking_line(reserva: Booking) -> str:
     """Una linea legible por reserva.
 
@@ -316,6 +576,7 @@ def build_application(
         entry_points=[
             CommandHandler("reservas", bot.bookings),
             CommandHandler("cancelar", bot.cancel),
+            CommandHandler("reservar", bot.reservar),
         ],
         states={
             ESPERANDO_CORREO: [MessageHandler(filters.TEXT & ~filters.COMMAND, bot.pedir_correo)],
@@ -336,6 +597,39 @@ def build_application(
     application.add_handler(CommandHandler("start", bot.start))
     application.add_handler(CommandHandler("help", bot.help))
     application.add_handler(CommandHandler("salir", bot.logout))
+    application.add_handler(CommandHandler("reservar", bot.reservar))
     application.add_handler(CallbackQueryHandler(bot.cancel_button))
+    application.add_handler(
+        CallbackQueryHandler(
+            bot.elegir_profesional,
+            pattern=r"^svc:",
+        )
+    )
+    application.add_handler(
+        CallbackQueryHandler(
+            bot.elegir_horario,
+            pattern=r"^prof:",
+        )
+    )
+    application.add_handler(
+        CallbackQueryHandler(
+            bot.confirmar_reserva,
+            pattern=r"^slot:",
+        )
+    )
+    application.add_handler(
+        CallbackQueryHandler(
+            bot.crear_reserva,
+            pattern=r"^ok:",
+        )
+    )
+    application.add_handler(
+        CallbackQueryHandler(
+            lambda update, context: update.callback_query.answer()
+            if update.callback_query
+            else None,
+            pattern=r"^no$",
+        )
+    )
 
     return application, bot

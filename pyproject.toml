@@ -14,6 +14,7 @@ dependencies = [
 [project.optional-dependencies]
 dev = [
     "pytest>=8.0",
+    "pytest-asyncio>=0.23",
 ]
 
 [project.scripts]
@@ -33,3 +34,4 @@ addopts = "-q -m 'not integration'"
 markers = [
     "integration: prueba contra la API real (requiere el backend y TEST_EMAIL/TEST_PASSWORD)",
 ]
+asyncio_mode = "auto"

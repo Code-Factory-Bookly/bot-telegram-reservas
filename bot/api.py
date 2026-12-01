@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any, Optional
 
 import httpx
@@ -53,7 +53,71 @@ class AuthError(ApiError):
 
 
 @dataclass(frozen=True)
+class Service:
+    """Un servicio del catalogo."""
+
+    id: str
+    name: str
+    duration_minutes: int
+    price: Optional[float] = None
+    category: Optional[str] = None
+
+    @classmethod
+    def from_api(cls, data: dict[str, Any]) -> "Service":
+        return cls(
+            id=data["id"],
+            name=data["name"],
+            duration_minutes=int(data.get("durationMinutes") or 0),
+            price=_parse_price(data.get("price")),
+            category=data.get("category"),
+        )
+
+
+@dataclass(frozen=True)
+class Professional:
+    """Un profesional que ofrece un servicio."""
+
+    id: str
+    full_name: str
+
+    @classmethod
+    def from_api(cls, data: dict[str, Any]) -> "Professional":
+        return cls(id=data["id"], full_name=data.get("fullName") or "Profesional")
+
+
+@dataclass(frozen=True)
+class Slot:
+    """Una franja disponible."""
+
+    start_time: datetime
+    end_time: datetime
+
+    @classmethod
+    def from_api(cls, data: dict[str, Any]) -> "Slot":
+        return cls(
+            start_time=_parse_datetime(data["startTime"]),
+            end_time=_parse_datetime(data["endTime"]),
+        )
+
+
+@dataclass(frozen=True)
+class DayAvailability:
+    """Los horarios libres de un dia."""
+
+    date: str
+    slots: list[Slot]
+
+    @classmethod
+    def from_api(cls, data: dict[str, Any]) -> "DayAvailability":
+        return cls(
+            date=data["date"],
+            slots=[Slot.from_api(s) for s in data.get("slots", [])],
+        )
+
+
+@dataclass(frozen=True)
 class Booking:
+
     """Una reserva tal como la devuelve el backend."""
 
     id: str
@@ -187,6 +251,82 @@ class BooklyApi:
 
         data = response.json()
         return [Booking.from_api(item) for item in data.get("content", [])]
+
+    # ------------------------------------------------------- catalogo y agenda
+
+    def list_services(self) -> list[Service]:
+        """Servicios activos del catalogo. Es publico: no pide token."""
+        response = self._client.get(f"{self.base_url}/servicios")
+        if response.status_code >= 400:
+            raise _error_from(response)
+
+        return [
+            Service.from_api(item)
+            for item in response.json()
+            if item.get("status", "ACTIVO") == "ACTIVO"
+        ]
+
+    def professionals_for_service(self, service_id: str) -> list[Professional]:
+        """Profesionales que ofrecen un servicio."""
+        response = self._client.get(f"{self.base_url}/servicios/{service_id}/profesionales")
+        if response.status_code >= 400:
+            raise _error_from(response)
+
+        return [Professional.from_api(item) for item in response.json()]
+
+    def availability(
+        self,
+        token: str,
+        professional_id: str,
+        service_id: str,
+        from_date: date,
+        to_date: date,
+    ) -> list[DayAvailability]:
+        """Franjas libres de un profesional para un servicio, por dia.
+
+        El backend exige los cuatro parametros; si falta alguno responde 400.
+        """
+        params = {
+            "profesionalId": professional_id,
+            "servicioId": service_id,
+            "desde": from_date.isoformat(),
+            "hasta": to_date.isoformat(),
+        }
+        response = self._client.get(
+            f"{self.base_url}/disponibilidad",
+            params=params,
+            headers={"Authorization": f"Bearer {token}"},
+        )
+        if response.status_code >= 400:
+            raise _error_from(response)
+
+        data = response.json()
+        return [DayAvailability.from_api(day) for day in data.get("days", [])]
+
+    def create_booking(
+        self,
+        token: str,
+        professional_id: str,
+        service_id: str,
+        start_time: datetime,
+        end_time: datetime,
+    ) -> dict[str, Any]:
+        """Crea una reserva. El backend valida disponibilidad y horario."""
+        body = {
+            "professionalId": professional_id,
+            "serviceId": service_id,
+            "startTime": start_time.strftime("%Y-%m-%dT%H:%M:%S"),
+            "endTime": end_time.strftime("%Y-%m-%dT%H:%M:%S"),
+        }
+        response = self._client.post(
+            f"{self.base_url}/reservas",
+            json=body,
+            headers={"Authorization": f"Bearer {token}"},
+        )
+        if response.status_code >= 400:
+            raise _error_from(response)
+
+        return response.json()
 
     def cancel_booking(
         self, token: str, booking_id: str, reason: Optional[str] = None
