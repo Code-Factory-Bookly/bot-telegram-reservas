@@ -49,7 +49,9 @@ ESPERANDO_CORREO, ESPERANDO_CONTRASENA = range(2)
 
 # Cuantos servicios y horarios se muestran por mensaje. Telegram tolera
 # bastante, pero una lista de 40 botones es ilegible en el movil.
-MAX_SERVICIOS = 12
+# Con 20 entran todos los servicios del catalogo actual: si se superara,
+# el bot avisaria y habria que paginar.
+MAX_SERVICIOS = 20
 MAX_HORARIOS = 10
 DIAS_BUSQUEDA = 7
 
