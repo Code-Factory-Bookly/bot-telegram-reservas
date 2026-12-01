@@ -35,6 +35,12 @@ class BotFalso:
         self.error = error
         self.creadas: list[dict[str, Any]] = []
         self.canceldadas: list[tuple[str, Optional[str]]] = []
+        self.tokens: list[str] = []
+
+    def login(self, email: str, password: str) -> str:
+        if self.error:
+            raise self.error
+        return "jwt-falso"
 
     def login(self, email: str, password: str) -> str:
         if self.error:
@@ -78,6 +84,7 @@ class BotFalso:
 
     def cancel_booking(self, token, booking_id, reason=None):
         self.canceldadas.append((booking_id, reason))
+        self.tokens.append(token)
         return {"status": "CANCELADA"}
 
 
@@ -296,3 +303,71 @@ class TestConfirmacion:
         texto = CTX.respondidos[-1]
         assert "No pude crear la reserva" in texto
         assert "ya no esta disponible" in texto
+
+
+class TestTokenEnLasPeticiones:
+    """El bot debe mandar el token, no el objeto de sesion.
+
+    Mandar el objeto entero producia un encabezado "Bearer Session(...)" y el
+    backend respondia 401: el usuario no podia ni ver ni cancelar sus citas.
+    """
+
+    @pytest.mark.asyncio
+    async def test_cancelar_manda_el_token_y_no_la_sesion(self, bot: BookingBot) -> None:
+        await bot.cancel_button(
+            UpdateCallback("cancelar:11111111-1111-4111-8111-111111111111"), CTX
+        )
+
+        api = bot._api  # type: ignore[attr-defined]
+        assert api.tokens == ["jwt"]
+        assert all(isinstance(t, str) for t in api.tokens)
+
+    @pytest.mark.asyncio
+    async def test_sin_sesion_avisa_y_no_llama_a_la_api(self, bot: BookingBot) -> None:
+        bot.sessions.clear(555)
+
+        await bot.cancel_button(
+            UpdateCallback("cancelar:11111111-1111-4111-8111-111111111111"), CTX
+        )
+
+        api = bot._api  # type: ignore[attr-defined]
+        assert api.canceldadas == []
+        assert "sesion expiro" in CTX.respondidos[-1].lower()
+
+
+class TestHandlersConPatron:
+    """Cada boton debe tener su propio handler.
+
+    Un handler sin patron capturaba los botones de servicio y profesional y
+    los tomaba por una reserva, disparando cancelaciones que no eran.
+    """
+
+    def test_el_handler_de_cancelar_solo_acepta_su_prefijo(self) -> None:
+        from telegram.ext import CallbackQueryHandler
+
+        from bot.handlers import build_application
+
+        api = BotFalso()
+        app, _ = build_application("token-falso", api)  # type: ignore[arg-type]
+
+        patrones = {}
+        for handler in app.handlers[0]:
+            if isinstance(handler, CallbackQueryHandler):
+                patrones[str(handler.pattern)] = handler
+
+        # python-telegram-bot compila el patron: se comparan los regex.
+        import re as _re
+
+        # Cada boton tiene su propio prefijo y ninguno se captura sin filtro.
+        for prefijo in ("^svc:", "^prof:", "^slot:", "^ok:", "^cancelar:"):
+            assert any(
+                p.pattern is not None and p.pattern.pattern == prefijo
+                for p in patrones.values()
+            ), f"falta el handler {prefijo}"
+
+        # Ningun handler de boton se queda sin patron: sin el, el de cancelar
+        # capturaba tambien los botones de servicio y profesional.
+        sin_patron = [
+            p for p in patrones.values() if p.pattern is None
+        ]
+        assert not sin_patron, "un handler de boton no debe ir sin patron"

@@ -264,6 +264,9 @@ class BooklyApi:
             Service.from_api(item)
             for item in response.json()
             if item.get("status", "ACTIVO") == "ACTIVO"
+            # Se descartan los servicios de prueba que deja la suite E2E
+            # ("E2E ..."): no son parte del catalogo real.
+            and not item.get("name", "").startswith("E2E")
         ]
 
     def professionals_for_service(self, service_id: str) -> list[Professional]:

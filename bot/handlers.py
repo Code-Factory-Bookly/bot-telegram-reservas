@@ -56,6 +56,7 @@ DIAS_BUSQUEDA = 7
 HELP_TEXT = (
     "<b>BOOKLY</b> — tus reservas por Telegram.\n\n"
     "<b>/reservar</b> — agendar una cita\n"
+    "<b>/servicios</b> — ver el catalogo completo\n"
     "<b>/reservas</b> — ver tus proximas citas\n"
     "<b>/cancelar</b> — cancelar una cita\n"
     "<b>/salir</b> — cerrar la sesion"
@@ -85,6 +86,16 @@ class BookingBot:
         chat = update.effective_chat
         return chat.id if chat else 0
 
+    def _token(self, update: Update) -> Optional[str]:
+        """Token JWT de la sesion del chat, o None si no hay sesion.
+
+        Ojo: `sessions.get` devuelve el objeto Session; lo que necesita la API
+        es su atributo `token`. Mandar el objeto entero hacia la API producia
+        un encabezado "Bearer Session(...)" y el backend respondia 401.
+        """
+        session = self.sessions.get(self._chat_id(update))
+        return session.token if session is not None else None
+
     def _email_of(self, update: Update) -> str:
         return self.context.user_data.get("email", "")  # type: ignore[union-attr]
 
@@ -105,11 +116,36 @@ class BookingBot:
         await self._reply(update, "Sesion cerrada. Hasta la proxima.")
         return ConversationHandler.END
 
+    async def servicios(
+        self, update: Update, context: ContextTypes.DEFAULT_TYPE
+    ) -> int:
+        """Muestra el catalogo completo de servicios."""
+        try:
+            catalogo = self.api.list_services()
+        except ApiError as exc:
+            await self._reply(update, f"No pude leer el catalogo: {exc.message}")
+            return ConversationHandler.END
+
+        if not catalogo:
+            await self._reply(update, "No hay servicios disponibles todavia.")
+            return ConversationHandler.END
+
+        lineas = ["<b>Catalogo de servicios</b>", ""]
+        for servicio in catalogo:
+            minutos = (
+                f" · {servicio.duration_minutes} min" if servicio.duration_minutes else ""
+            )
+            precio = f" · ${servicio.price:,.0f}" if servicio.price else ""
+            lineas.append(f"• {servicio.name}{minutos}{precio}")
+
+        await self._reply(update, "\n".join(lineas))
+        return ConversationHandler.END
+
     async def bookings(
         self, update: Update, context: ContextTypes.DEFAULT_TYPE
     ) -> int:
         """Muestra las proximas citas del cliente."""
-        token = self.sessions.get(self._chat_id(update))
+        token = self._token(update)
         if token is None:
             context.user_data["accion"] = "reservas"
             await self._reply(update, "Para ver tus citas necesito tu correo de BOOKLY.")
@@ -122,7 +158,7 @@ class BookingBot:
         self, update: Update, context: ContextTypes.DEFAULT_TYPE
     ) -> int:
         """Muestra el catalogo para elegir servicio."""
-        token = self.sessions.get(self._chat_id(update))
+        token = self._token(update)
         if token is None:
             context.user_data["accion"] = "reservar"
             await self._reply(update, "Para reservar necesito tu correo de BOOKLY.")
@@ -135,7 +171,7 @@ class BookingBot:
         self, update: Update, context: ContextTypes.DEFAULT_TYPE
     ) -> int:
         """Muestra las citas cancelables con botones."""
-        token = self.sessions.get(self._chat_id(update))
+        token = self._token(update)
         if token is None:
             context.user_data["accion"] = "cancelar"
             await self._reply(update, "Para cancelar una cita necesito tu correo de BOOKLY.")
@@ -250,7 +286,7 @@ class BookingBot:
         await query.answer()
 
         service_id = (query.data or "").split(":", 1)[-1]
-        token = self.sessions.get(chat.id)
+        token = self._token(update)
         if token is None:
             await self._reply(update, "Tu sesion expiro. Escribi /reservar otra vez.")
             return
@@ -289,7 +325,7 @@ class BookingBot:
         await query.answer()
 
         _, service_id, professional_id = (query.data or "").split(":", 2)
-        token = self.sessions.get(chat.id)
+        token = self._token(update)
         if token is None:
             await self._reply(update, "Tu sesion expiro. Escribi /reservar otra vez.")
             return
@@ -346,7 +382,7 @@ class BookingBot:
         await query.answer()
 
         _, service_id, professional_id, start_iso = (query.data or "").split(":", 3)
-        token = self.sessions.get(chat.id)
+        token = self._token(update)
         if token is None:
             await self._reply(update, "Tu sesion expiro. Escribi /reservar otra vez.")
             return
@@ -398,7 +434,7 @@ class BookingBot:
         await query.answer()
 
         _, service_id, professional_id, start_iso = (query.data or "").split(":", 3)
-        token = self.sessions.get(chat.id)
+        token = self._token(update)
         if token is None:
             await self._reply(update, "Tu sesion expiro. Escribi /reservar otra vez.")
             return
@@ -502,7 +538,7 @@ class BookingBot:
         await query.answer()
 
         booking_id = (query.data or "").split(":", 1)[-1]
-        token = self.sessions.get(chat.id)
+        token = self._token(update)
         if token is None:
             await self._reply(
                 update,
@@ -598,7 +634,10 @@ def build_application(
     application.add_handler(CommandHandler("help", bot.help))
     application.add_handler(CommandHandler("salir", bot.logout))
     application.add_handler(CommandHandler("reservar", bot.reservar))
-    application.add_handler(CallbackQueryHandler(bot.cancel_button))
+    application.add_handler(CommandHandler("servicios", bot.servicios))
+    # Los handlers de botones van del mas especifico al mas general: cada
+    # uno lleva su patron. Sin el patron, el de "cancelar" capturaba tambien
+    # los botones de servicio y profesional y los tomaba por una reserva.
     application.add_handler(
         CallbackQueryHandler(
             bot.elegir_profesional,
@@ -629,6 +668,12 @@ def build_application(
             if update.callback_query
             else None,
             pattern=r"^no$",
+        )
+    )
+    application.add_handler(
+        CallbackQueryHandler(
+            bot.cancel_button,
+            pattern=r"^cancelar:",
         )
     )
 
