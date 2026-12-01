@@ -220,8 +220,9 @@ class BookingBot:
             if exc.is_credentials:
                 await self._reply(
                     update,
-                    "El correo o la contrasena no coinciden. "
-                    "Escribime la contrasena otra vez.",
+                    "El correo o la contrasena no coinciden.\n"
+                    "Revisa que la contrasena no tenga un punto o un espacio "
+                    "de mas, y escribela otra vez.",
                 )
                 return ESPERANDO_CONTRASENA
             await self._reply(update, f"No pude iniciar sesion: {exc.message}")

@@ -15,3 +15,6 @@ __pycache__/
 # Sistema
 .DS_Store
 Thumbs.db
+
+# Credenciales de prueba locales: se generan con el dataload y no se versionan.
+users.txt
